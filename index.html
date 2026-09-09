@@ -748,7 +748,7 @@ function draw(){
  ctx.moveTo(cx-R,cy);ctx.lineTo(cx-stop,cy);
  ctx.moveTo(cx+R,cy);ctx.lineTo(cx+stop,cy);
  ctx.stroke();
-  if(state.lastFetch===0&&state.threats.length===0){
+  if(state.mode==='GND'?!gndLive():(state.lastFetch===0&&state.threats.length===0)){
    var xd=R*0.9;
   ctx.strokeStyle=GREEN;
   ctx.beginPath();
@@ -846,8 +846,10 @@ function drawRangePopup(R){
  state._barX=barX;state._barY=barY;state._barW=barW;state._barH=barH;
  state._rngMax=rngMax;
 }
+function gndLive(){return state.mode==='GND'&&GND_WS&&GND_WS.readyState===1&&GND_CENTER!==null;}
 function osmLit(){
  if(state.fetchStart!=null)return false;
+ if(gndLive())return true;
  if(state.lastFetch===0)return false;
  if(state.stale)return false;
  if(state.status&&state.status.indexOf('ERR')>=0)return false;
