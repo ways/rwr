@@ -63,6 +63,10 @@ var lblSnd=document.getElementById('lblSnd');
 var params=new URLSearchParams(location.search);
 var DEBUG=params.get('debug')==='1';
 var ENDPOINT=params.get('endpoint')||'https://overpass-api.de/api/interpreter';
+var UID=params.get('uid')||null;
+if(!UID){UID=localStorage.getItem('rwr.uid');}
+if(!UID){UID='u'+Math.random().toString(36).slice(2,10)+Date.now().toString(36);try{localStorage.setItem('rwr.uid',UID);}catch(e){}}
+var BASE=location.pathname.replace(/[^/]*$/,'');
 var GND_WSS='wss://api.entur.io/realtime/v2/vehicles/subscriptions';
 var GND_CLIENT=params.get('etclient')||'github-ways-rwr';
 var GND_RE_RADIUS=0.5;
@@ -125,10 +129,10 @@ function toggleUnits(){
 var savedMode=localStorage.getItem('rwr.mode');
 var state={
  mode:(savedMode==='OSAPI'||savedMode==='GND')?savedMode:'OSAPI',
- lat:null,lon:null,gpsFix:false,gpsHdg:null,gpsText:'GPS ---',gpsAlt:null,
+ lat:null,lon:null,gpsFix:false,gpsHdg:null,gpsText:'GPS ---',gpsAlt:null,gpsSpeed:null,
  headingRaw:null,headingSource:'none',
  simLat:null,simLon:null,simHdg:null,
-   threats:[],stops:[],stopsActive:false,top:null,selectedId:null,lastFetch:0,lastFetchLat:null,lastFetchLon:null,
+    threats:[],users:[],stops:[],stopsActive:false,top:null,selectedId:null,lastFetch:0,lastFetchLat:null,lastFetchLon:null,
   refreshPending:false,started:false,status:'POWER OFF',osmText:(savedMode==='OSAPI'||savedMode==='GND'?savedMode:'OSAPI')+' --:--:--',fetchStart:null,stale:false,cacheTried:false,
  range:null,sound:loadBool('rwr.snd',true),units:localStorage.getItem('rwr.units')==='IMP'?'IMP':'MET',boost:false,rangePopup:false,
  messages:[],_lastStatus:null,_lastTxt:null
@@ -194,6 +198,7 @@ function gndUnit(mode,monitored){
  return'?';
 }
 function threatGlyph(t){
+ if(t.isUser)return{glyph:'26',hat:false};
  if(t.isStop)return{glyph:'A',hat:false};
  if(state.mode==='GND')return{glyph:gndUnit(t.mode,t.monitored),hat:false};
  return{glyph:threatType(t),hat:t.cat!==16&&t.cat!==17&&!(t.onGround||t.alt===0)};
@@ -218,6 +223,7 @@ function startGeo(){
   state.lat=c.latitude;state.lon=c.longitude;
   state.gpsHdg=c.heading;state.gpsFix=true;
   state.gpsAlt=c.altitude;
+  state.gpsSpeed=c.speed;
   state.gpsText='GPS OK'+(c.heading!=null?' TRK'+Math.round(c.heading):'');
   if(!geoFullscreenDone){geoFullscreenDone=true;goFullscreen();}
   pickTop();
@@ -327,9 +333,10 @@ function process(data,staleHeader){
   });
   merged.sort(function(a,b){return(b.priority-a.priority)||(a.dist-b.dist);});
   state.threats=merged;
-  try{localStorage.setItem(CACHE_KEY,JSON.stringify({lat:state.lat,lon:state.lon,ts:now,threats:merged}));}catch(e){}
-  var fresh=false;
-  merged.forEach(function(t){if(!known[t.id]){fresh=true;known[t.id]=1;state.messages.push('New contact, '+(t.osname||t.name||t.tag||'Unknown'));if(state.messages.length>6)state.messages.shift();}});
+  syncUsers();
+  try{localStorage.setItem(CACHE_KEY,JSON.stringify({lat:state.lat,lon:state.lon,ts:now,threats:state.threats.filter(function(t){return !t.isUser;})}));}catch(e){}
+   var fresh=false;
+   merged.forEach(function(t){if(!t.isUser&&!known[t.id]){fresh=true;known[t.id]=1;state.messages.push('New contact, '+(t.osname||t.name||t.tag||'Unknown'));if(state.messages.length>6)state.messages.shift();}});
   if(fresh&&!firstFetch&&state.sound)tryPlay(audioNew);
   pickTop();
  var d=new Date(now);
@@ -384,10 +391,11 @@ function processApi(data,staleHeader){
   t.miss=1;
   list.push(t);
  });
- list.sort(function(a,b){return a.dist-b.dist;});
- state.threats=list;
-  var fresh=false;
-  list.forEach(function(t){if(!known[t.id]){fresh=true;known[t.id]=1;state.messages.push('New contact, '+(t.callsign||'Unknown'));if(state.messages.length>6)state.messages.shift();}});
+list.sort(function(a,b){return a.dist-b.dist;});
+  state.threats=list;
+  syncUsers();
+   var fresh=false;
+   list.forEach(function(t){if(!t.isUser&&!known[t.id]){fresh=true;known[t.id]=1;state.messages.push('New contact, '+(t.callsign||'Unknown'));if(state.messages.length>6)state.messages.shift();}});
   if(fresh&&!firstFetch&&state.sound)tryPlay(audioNew);
  pickTop();
  var d=new Date(now);
@@ -398,6 +406,33 @@ function processApi(data,staleHeader){
  state.osmText+=' +'+(ms/1000).toFixed(1)+'S';
  if(state.stale)state.osmText+=' STALE';
  state.status='';
+}
+function sendPresence(){
+ if(!state.started||state.lat==null)return;
+ fetch(BASE+'presence',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({id:UID,
+   lat:state.lat.toFixed(5),lon:state.lon.toFixed(5),range:state.range,
+   hdg:Math.round(effectiveHeading()),
+   alt:state.gpsAlt!=null&&!isNaN(state.gpsAlt)?Math.round(state.gpsAlt):null,
+   spd:state.gpsSpeed!=null&&!isNaN(state.gpsSpeed)?Math.round(state.gpsSpeed):null})})
+  .then(function(r){if(!r.ok)return null;return r.json();})
+  .then(function(d){
+   if(!d||!d.users)return;
+   state.users=d.users;
+   syncUsers();
+  }).catch(function(){});
+}
+function syncUsers(){
+ if(!state.users.length){state.threats=state.threats.filter(function(t){return !t.isUser;});return;}
+ var byId={};
+ state.users.forEach(function(u){byId[u.id]=1;});
+ var base=state.threats.filter(function(t){return !t.isUser;});
+ state.users.forEach(function(u){
+  base.push({id:'usr:'+u.id,isUser:true,symbol:'26',priority:0,miss:0,
+   bearing:u.b,dist:u.d,lat:u.lat,lon:u.lon,alt:u.alt,vel:u.spd,hdg:u.hdg,track:u.hdg,osname:'USER'});
+ });
+ base.sort(function(a,b){return a.dist-b.dist;});
+ state.threats=base;
 }
 function maybeFetch(){
  if(!state.started||state.refreshPending||state.lat==null)return;
@@ -566,8 +601,9 @@ function processPubBatch(list){
  Object.keys(byId).forEach(function(id){list2.push(byId[id]);});
  list2.sort(function(a,b){return a.dist-b.dist;});
   state.threats=state.stopsActive?list2.concat(state.stops):list2;
+ syncUsers();
  var fresh=false;
- list2.forEach(function(t){if(!known[t.id]){fresh=true;known[t.id]=1;state.messages.push('New contact, '+(t.osname||t.callsign||'Unknown'));if(state.messages.length>6)state.messages.shift();}});
+ list2.forEach(function(t){if(!t.isUser&&!known[t.id]){fresh=true;known[t.id]=1;state.messages.push('New contact, '+(t.osname||t.callsign||'Unknown'));if(state.messages.length>6)state.messages.shift();}});
  if(fresh&&!first&&state.sound)tryPlay(audioNew);
  pickTop();
  state.osmText='GND '+fmtClock(now)+' '+state.threats.length;
@@ -603,6 +639,7 @@ function gndFetchStops(){
   state.stops=stops;
   state.threats=state.threats.filter(function(t){return !t.isStop;}).concat(stops);
   state.threats.sort(function(a,b){return a.dist-b.dist;});
+  syncUsers();
   pickTop();
  }).catch(function(){});
 }
@@ -615,6 +652,7 @@ function gndStopsSweep(){
  state.stops.sort(function(a,b){return a.dist-b.dist;});
  state.threats=state.threats.filter(function(t){return !t.isStop;}).concat(state.stops);
  state.threats.sort(function(a,b){return a.dist-b.dist;});
+ syncUsers();
 }
 
 function updateButtons(){
@@ -690,10 +728,15 @@ function stopSounds(){
 function soundTick(){
  if(!state.started){lockActive=false;stopSounds();return;}
  var min=Infinity;
+ var minLock=Infinity;
  var rng=state.range;
  var lk=modeCfg().lock;
- state.threats.forEach(function(t){if(!t.isStop&&t.dist<rng&&t.dist<min)min=t.dist;});
- lockActive=min<lk;
+ state.threats.forEach(function(t){
+  if(t.isStop||t.dist>=rng)return;
+  if(t.dist<min)min=t.dist;
+  if(!t.isUser&&t.dist<minLock)minLock=t.dist;
+ });
+ lockActive=minLock<lk;
  if(!state.sound||min===Infinity){
   try{audioPing.pause();audioPing.currentTime=0;}catch(e){}
   try{audioLock.pause();audioLock.currentTime=0;}catch(e){}
@@ -1100,11 +1143,13 @@ function startTimers(){
  ivFetch=setInterval(maybeFetch,1000);
  ivSound=setInterval(soundTick,SOUND_MS);
  ivWake=setInterval(function(){if(state.started)wakeLock();},10000);
+ ivPresence=setInterval(sendPresence,2000);
 }
 function stopTimers(){
  clearInterval(ivFetch);ivFetch=null;
  clearInterval(ivSound);ivSound=null;
  clearInterval(ivWake);ivWake=null;
+ clearInterval(ivPresence);ivPresence=null;
 }
 var geoFullscreenDone=false;
 function goFullscreen(){
@@ -1136,11 +1181,11 @@ function powerOff(){
  state.rangePopup=false;
  stopSounds();
  stopTimers();
- gndClose();
- releaseWakeLock();
-  state.threats=[];state.top=null;state.selectedId=null;state.status='';state.osmText=modeLabel()+' --:--:--';
-  state.fetchStart=null;state.refreshPending=false;
- updateButtons();
+gndClose();
+  releaseWakeLock();
+   state.threats=[];state.users=[];state.top=null;state.selectedId=null;state.status='';state.osmText=modeLabel()+' --:--:--';
+   state.fetchStart=null;state.refreshPending=false;
+  updateButtons();
 }
 var lastGesture=0;
 function firstGesture(){
@@ -1164,7 +1209,7 @@ document.addEventListener('visibilitychange',function(){
  if(state.started){startTimers();loop();wakeLock();}
 });
 
-var ivFetch=null,ivSound=null,ivWake=null;
+var ivFetch=null,ivSound=null,ivWake=null,ivPresence=null;
 updateButtons();
 resize();
 })();

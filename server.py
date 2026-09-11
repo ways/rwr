@@ -6,6 +6,7 @@ import os
 import re
 import socketserver
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -44,6 +45,15 @@ except ValueError:
     OSAPI_TTL = _DEFAULT_OSAPI_TTL
 OSAPI_REMAINING = None
 OSAPI_BACKOFF_UNTIL = 0.0
+
+PRESENCE = {}
+PRESENCE_TTL = 60.0
+PRESENCE_LOCK = threading.Lock()
+PRESENCE_RATE_LIMIT = {}
+try:
+    PRESENCE_RATE_MAX = int(os.environ.get("RWR_PRESENCE_RATE_MAX", 60))
+except ValueError:
+    PRESENCE_RATE_MAX = 60
 
 
 def _normalize_key(payload):
@@ -113,6 +123,34 @@ def _rate_allowed(ip):
         RATE_LIMIT[ip] = bucket
     bucket[1] += 1
     return bucket[1] <= RATE_MAX
+
+
+def _is_num(v):
+    try:
+        float(v)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _presence_rate_allowed(ip):
+    now = time.time()
+    if len(PRESENCE_RATE_LIMIT) > 10000:
+        for k, (t, _) in list(PRESENCE_RATE_LIMIT.items()):
+            if t + RATE_WINDOW < now:
+                del PRESENCE_RATE_LIMIT[k]
+    bucket = PRESENCE_RATE_LIMIT.get(ip)
+    if bucket is None or bucket[0] + RATE_WINDOW < now:
+        bucket = [now, 0]
+        PRESENCE_RATE_LIMIT[ip] = bucket
+    bucket[1] += 1
+    return bucket[1] <= PRESENCE_RATE_MAX
+
+
+def _prune_presence():
+    now = time.time()
+    for uid in [uid for uid, v in PRESENCE.items() if v["ts"] + PRESENCE_TTL < now]:
+        del PRESENCE[uid]
 
 
 class _TokenManager:
@@ -374,9 +412,79 @@ class Handler(http.server.BaseHTTPRequestHandler):
         )
         self._send(200, body, "application/json")
 
+    def _presence(self):
+        if not _presence_rate_allowed(self.client_address[0]):
+            self._send(429, b"rate limited")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except (TypeError, ValueError):
+            length = 0
+        if length <= 0 or length > 64 * 1024:
+            self._send(413, b"payload too large")
+            return
+        raw = self.rfile.read(length)
+        try:
+            p = json.loads(raw.decode("utf-8", "replace") or "{}")
+        except ValueError:
+            self._send(400, b"bad json")
+            return
+        uid = str(p.get("id", "")).strip()
+        try:
+            lat = float(p["lat"])
+            lon = float(p["lon"])
+            rng = float(p.get("range", 5000))
+        except (KeyError, TypeError, ValueError):
+            self._send(400, b"id, lat, lon, range required")
+            return
+        hdg = p.get("hdg")
+        alt = p.get("alt")
+        spd = p.get("spd")
+        hdg = int(hdg) if hdg is not None and _is_num(hdg) else None
+        alt = int(alt) if alt is not None and _is_num(alt) else None
+        spd = int(spd) if spd is not None and _is_num(spd) else None
+        if not uid or len(uid) > 64:
+            self._send(400, b"bad id")
+            return
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            self._send(400, b"bad coordinates")
+            return
+        if not (1000 <= rng <= 50000):
+            self._send(400, b"range must be 1000-50000")
+            return
+        now = time.time()
+        with PRESENCE_LOCK:
+            PRESENCE[uid] = {"ts": now, "lat": lat, "lon": lon, "hdg": hdg, "alt": alt, "spd": spd}
+            _prune_presence()
+            users = []
+            for other, v in PRESENCE.items():
+                if other == uid:
+                    continue
+                d = _haversine(lat, lon, v["lat"], v["lon"])
+                if d > rng:
+                    continue
+                users.append(
+                    {
+                        "id": other,
+                        "lat": v["lat"],
+                        "lon": v["lon"],
+                        "d": round(d, 1),
+                        "b": round(_bearing(lat, lon, v["lat"], v["lon"]), 1),
+                        "hdg": v.get("hdg"),
+                        "alt": v.get("alt"),
+                        "spd": v.get("spd"),
+                    }
+                )
+            users.sort(key=lambda u: u["d"])
+        body = json.dumps({"users": users}).encode("utf-8")
+        self._send(200, body, "application/json")
+
     def do_POST(self):
         global CACHE_BYTES
         self._t0 = time.time()
+        if self.path == "/presence":
+            self._presence()
+            return
         if self.path != "/overpass":
             self._send(404, b"not found")
             return
