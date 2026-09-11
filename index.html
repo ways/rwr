@@ -245,17 +245,24 @@ function onHeading(e){
  if(raw!=null&&!isNaN(raw)){state.headingRaw=norm(raw);state.headingSource='compass';}
 }
 function requestOrientationPerm(){
- if(typeof DeviceOrientationEvent==='undefined'||!DeviceOrientationEvent.requestPermission)return false;
- DeviceOrientationEvent.requestPermission().then(function(res){
-  if(res==='granted'){state.headingRaw=null;state.headingSource='none';addHeadingListeners();}
-  else state.status='ORIENTATION DENIED';
- }).catch(function(){state.status='ORIENTATION ERROR';});
- return true;
-}
-function startHeading(){
- if(state.simHdg!=null){state.headingSource='sim';return;}
- if(!requestOrientationPerm())addHeadingListeners();
-}
+  if(headingPermAsked)return true;
+  if(typeof DeviceOrientationEvent==='undefined'||!DeviceOrientationEvent.requestPermission)return false;
+  headingPermAsked=true;
+  DeviceOrientationEvent.requestPermission().then(function(res){
+   if(res==='granted'){state.headingRaw=null;state.headingSource='none';addHeadingListeners();}
+   else if(res==='dismissed')state.status='ORIENTATION DISMISSED';
+   else state.status='ORIENTATION DENIED';
+  }).catch(function(){headingPermAsked=false;state.status='ORIENTATION ERROR';});
+  return true;
+ }
+ function startHeading(){
+  if(state.simHdg!=null){state.headingSource='sim';return;}
+  if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){
+   headingNeedsPerm=true;
+  } else {
+   addHeadingListeners();
+  }
+ }
 
 function buildQuery(){
  var parts=[];
@@ -1109,6 +1116,8 @@ canvas.addEventListener('click',function(e){
 var wakeLockObj=null;
 var geoStarted=false;
 var headingStarted=false;
+var headingPermAsked=false;
+var headingNeedsPerm=false;
 function wakeLock(){
  if(!('wakeLock' in navigator))return;
  if(wakeLockObj)return;
@@ -1170,9 +1179,9 @@ function powerOn(){
  unlockAudio();
  refresh();
  tryLoadCache();
- setTimeout(function(){
-  if(state.headingSource==='none'&&state.simHdg==null)state.status='NO COMPASS';
- },4000);
+  setTimeout(function(){
+   if(state.headingSource==='none'&&state.simHdg==null&&(headingPermAsked||!headingNeedsPerm))state.status='NO COMPASS';
+  },4000);
 }
 function powerOff(){
  if(!state.started)return;
@@ -1195,7 +1204,7 @@ function firstGesture(){
  if(!state.started)return;
  unlockAudio();
  soundTick();
- if(state.simHdg==null&&state.headingSource==='none')requestOrientationPerm();
+  if(state.simHdg==null&&headingNeedsPerm&&!headingPermAsked)requestOrientationPerm();
 }
 document.addEventListener('touchstart',firstGesture,{passive:true});
 document.addEventListener('mousedown',firstGesture);
