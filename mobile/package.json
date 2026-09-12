@@ -1,0 +1,25 @@
+{
+  "name": "rwr-mobile",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Native Android/iOS wrapper for the RWR web app (Capacitor)",
+  "scripts": {
+    "build:web": "bash build-web.sh",
+    "sync": "npm run build:web && npx cap sync",
+    "add:android": "npx cap add android",
+    "add:ios": "npx cap add ios",
+    "android": "npm run build:web && npx cap run android",
+    "open:android": "npm run build:web && npx cap open android",
+    "open:ios": "npm run build:web && npx cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/ios": "^7.0.0",
+    "@capacitor/status-bar": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0",
+    "typescript": "^5.6.0"
+  }
+}
