@@ -63,10 +63,13 @@ var lblSnd=document.getElementById('lblSnd');
 var params=new URLSearchParams(location.search);
 var DEBUG=params.get('debug')==='1';
 var ENDPOINT=params.get('endpoint')||'https://overpass-api.de/api/interpreter';
+var API_DEFAULT='__RWR_API_BASE__';
+if(API_DEFAULT.indexOf('__RWR_')===0){API_DEFAULT='';}
+var API_BASE=(params.get('api')||localStorage.getItem('rwr.api')||API_DEFAULT).replace(/\/+$/,'');
+var api=function(p){return API_BASE+p;};
 var UID=params.get('uid')||null;
 if(!UID){UID=localStorage.getItem('rwr.uid');}
 if(!UID){UID='u'+Math.random().toString(36).slice(2,10)+Date.now().toString(36);try{localStorage.setItem('rwr.uid',UID);}catch(e){}}
-var BASE=location.pathname.replace(/[^/]*$/,'');
 var GND_WSS='wss://api.entur.io/realtime/v2/vehicles/subscriptions';
 var GND_CLIENT=params.get('etclient')||'github-ways-rwr';
 var GND_RE_RADIUS=0.5;
@@ -278,7 +281,7 @@ function buildQuery(){
 }
 function doFetch(q){
  var body='data='+encodeURIComponent(q);
- var urls=['/overpass',ENDPOINT];
+ var urls=[api('/overpass'),ENDPOINT];
  var last=null;
  var i=0;
  function attempt(){
@@ -356,7 +359,7 @@ function process(data,staleHeader){
  state.status='';
 }
 function doFetchApi(){
- var url='/osapi?lat='+state.lat.toFixed(5)+'&lon='+state.lon.toFixed(5)+'&range='+state.range;
+ var url=api('/osapi?lat='+state.lat.toFixed(5)+'&lon='+state.lon.toFixed(5)+'&range='+state.range);
  return fetch(url).then(function(r){
   if(!r.ok)throw new Error('HTTP '+r.status);
   return r.json().then(function(data){
@@ -416,7 +419,7 @@ list.sort(function(a,b){return a.dist-b.dist;});
 }
 function sendPresence(){
  if(!state.started||state.lat==null)return;
- fetch(BASE+'presence',{method:'POST',headers:{'Content-Type':'application/json'},
+ fetch(api('/presence'),{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({id:UID,
    lat:state.lat.toFixed(5),lon:state.lon.toFixed(5),range:state.range,
    hdg:Math.round(effectiveHeading()),

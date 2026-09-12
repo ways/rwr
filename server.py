@@ -38,6 +38,7 @@ except ValueError:
 OSAPI_CLIENT_ID = os.environ.get("OPENSKY_CLIENT_ID", "").strip()
 OSAPI_CLIENT_SECRET = os.environ.get("OPENSKY_CLIENT_SECRET", "").strip()
 OSAPI_CREDENTIALS = bool(OSAPI_CLIENT_ID and OSAPI_CLIENT_SECRET)
+API_BASE = os.environ.get("RWR_API_BASE", "").strip()
 _DEFAULT_OSAPI_TTL = 10 if OSAPI_CREDENTIALS else 240
 try:
     OSAPI_TTL = int(os.environ.get("RWR_OSAPI_TTL", _DEFAULT_OSAPI_TTL))
@@ -228,6 +229,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Expose-Headers", "X-RWR-Stale")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -244,6 +247,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 self._send(500, b"index.html not found")
                 return
+            if API_BASE:
+                body = body.replace(b"__RWR_API_BASE__", API_BASE.encode())
             self._send(200, body, "text/html; charset=utf-8")
         elif path.startswith("/sounds/"):
             name = path[len("/sounds/"):]
@@ -561,6 +566,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 else:
                     self._send(502, str(e).encode())
                 return
+
+    def do_OPTIONS(self):
+        self._t0 = time.time()
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.end_headers()
 
     def log_message(self, *args):
         pass

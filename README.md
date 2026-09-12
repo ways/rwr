@@ -24,7 +24,22 @@ The RWR streams live vehicle positions from [Entur](https://developer.entur.no/d
 - Download sound files from VTOL VR wiki and place in sounds/
 - A small python backend is needed as a proxy to OSM. Build and run: `podman build -t rwr . && podman run -it --rm -p 8000:8000 rwr`
 
-In .env add API keys. To protect the daily credit budget, the backend tracks `X-Rate-Limit-Remaining` and stretches the cache TTL when fewer than 100 credits are left, and honors `X-Rate-Limit-Retry-After-Seconds` after a 429 so it stops querying until OpenSky allows retries.
+In .env add API keys. `RWR_API_BASE` (default empty = relative endpoints) is the
+public base URL of this backend; the server injects it into the index.html it
+serves. To protect the daily credit budget, the backend tracks `X-Rate-Limit-Remaining` and stretches the cache TTL when fewer than 100 credits are left, and honors `X-Rate-Limit-Retry-After-Seconds` after a 429 so it stops querying until OpenSky allows retries.
+
+## Native mobile app
+
+`mobile/` wraps the web app in a [Capacitor](https://capacitorjs.com/) project for
+Android and iOS. The web app stays the single source of truth; `mobile/build-web.sh`
+copies it into the app bundle.
+
+- Backend endpoint comes from `RWR_API_BASE` in `.env` (e.g. `https://w.users.no/rwr`),
+  embedded into the app bundle at build time; per-install override with `?api=` or
+  `localStorage.setItem('rwr.api', url)`.
+- Backend serves CORS (`Access-Control-Allow-Origin: *`, `OPTIONS` handled) for the
+  native webview origin.
+- See [`mobile/README.md`](mobile/README.md) for build and publish steps.
 
 ## Font
 https://github.com/0x408/hornet-display

@@ -3,3 +3,5 @@ __pycache__
 sounds
 fonts
 .ruff_cache
+mobile/node_modules
+mobile/www
