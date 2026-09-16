@@ -46,7 +46,8 @@ var SOUND_MS=1500;
 var MODE_CFG={
  OSM:{ranges:[500,1000,2000,3000,5000],def:1000,max:5000,drop:8000,lock:200,key:'rwr.rng'},
  OSAPI:{ranges:[10000,50000],def:10000,max:50000,drop:60000,lock:2000,key:'rwr.rngApi'},
-  GND:{ranges:[500,1000,2000,3000,5000],def:1000,max:5000,drop:100000,lock:200,key:'rwr.rngGnd'}
+  GND:{ranges:[500,1000,2000,3000,5000],def:5000,max:5000,drop:100000,lock:200,key:'rwr.rngGnd'},
+  MAR:{ranges:[1000,5000,10000,50000],def:5000,max:50000,drop:60000,lock:2000,key:'rwr.rngMar'}
 };
 var CACHE_KEY='rwr.cache';
 var CACHE_MATCH_M=1000;
@@ -103,8 +104,8 @@ var CATEGORIES=[
 function loadNum(k,ranges,d){var v=parseInt(localStorage.getItem(k),10);return ranges.indexOf(v)>=0?v:d;}
 function loadBool(k,d){var v=localStorage.getItem(k);return v===null?d:v==='1';}
 function modeCfg(){return MODE_CFG[state.mode];}
-function modeLabel(){return state.mode==='OSM'?'OSM':'SENSOR';}
-function modeBtnLabel(){return state.mode==='OSAPI'?'AIR':state.mode==='GND'?'GND':'OSM';}
+function modeLabel(){return state.mode==='OSM'?'OSM':state.mode==='GND'?'GND':state.mode==='MAR'?'MAR':'SENSOR';}
+function modeBtnLabel(){return state.mode==='OSAPI'?'AIR':state.mode==='GND'?'GND':state.mode==='MAR'?'MAR':'OSM';}
 function fmtClock(t){var d=new Date(t);
  function p2(n){return String(n).padStart(2,'0');}
  return p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds());
@@ -131,12 +132,12 @@ function toggleUnits(){
 }
 var savedMode=localStorage.getItem('rwr.mode');
 var state={
- mode:(savedMode==='OSAPI'||savedMode==='GND')?savedMode:'OSAPI',
+ mode:(savedMode==='OSAPI'||savedMode==='GND'||savedMode==='MAR')?savedMode:'OSAPI',
  lat:null,lon:null,gpsFix:false,gpsHdg:null,gpsText:'GPS ---',gpsAlt:null,gpsSpeed:null,
  headingRaw:null,headingSource:'none',
  simLat:null,simLon:null,simHdg:null,
     threats:[],users:[],stops:[],stopsActive:false,top:null,selectedId:null,lastFetch:0,lastFetchLat:null,lastFetchLon:null,
-  refreshPending:false,started:false,status:'POWER OFF',osmText:(savedMode==='OSAPI'||savedMode==='GND'?savedMode:'OSAPI')+' --:--:--',fetchStart:null,stale:false,cacheTried:false,
+  refreshPending:false,started:false,status:'POWER OFF',osmText:(savedMode==='OSAPI'||savedMode==='GND'||savedMode==='MAR'?savedMode:'OSAPI')+' --:--:--',fetchStart:null,stale:false,cacheTried:false,
  range:null,sound:loadBool('rwr.snd',true),units:localStorage.getItem('rwr.units')==='IMP'?'IMP':'MET',boost:false,rangePopup:false,
  messages:[],_lastStatus:null,_lastTxt:null
 };
@@ -204,6 +205,7 @@ function threatGlyph(t){
  if(t.isUser)return{glyph:'26',hat:false};
  if(t.isStop)return{glyph:'A',hat:false};
  if(state.mode==='GND')return{glyph:gndUnit(t.mode,t.monitored),hat:false};
+ if(state.mode==='MAR')return{glyph:'MC',hat:false};
  return{glyph:threatType(t),hat:t.cat!==16&&t.cat!==17&&!(t.onGround||t.alt===0)};
 }
 function threatScreen(t,hdg,R,innerR,cx,cy){
@@ -279,7 +281,19 @@ function buildQuery(){
  });
  return '[out:json][timeout:15];('+parts.join('')+');out center;';
 }
-function doFetch(q){
+var FETCH_CTRL=null;
+var REFRESH_ID=0;
+function abortFetch(){
+ if(FETCH_CTRL){try{FETCH_CTRL.abort();}catch(e){}FETCH_CTRL=null;}
+ REFRESH_ID++;
+}
+function fetchSignal(){
+ abortFetch();
+ if(typeof AbortController==='undefined')return undefined;
+ FETCH_CTRL=new AbortController();
+ return FETCH_CTRL.signal;
+}
+function doFetch(q,signal){
  var body='data='+encodeURIComponent(q);
  var urls=[api('/overpass'),ENDPOINT];
  var last=null;
@@ -287,14 +301,14 @@ function doFetch(q){
  function attempt(){
   if(i>=urls.length){return Promise.reject(last);}
   var u=urls[i];i++;
-  return fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
+  return fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body,signal:signal})
    .then(function(r){
     if(!r.ok)throw new Error('HTTP '+r.status);
     return r.json().then(function(data){
      return {data:data,stale:r.headers.get('X-RWR-Stale')==='1'};
     });
    })
-   .catch(function(e){last=e;return attempt();});
+   .catch(function(e){if(e&&e.name==='AbortError')throw e;last=e;return attempt();});
  }
  return attempt();
 }
@@ -308,7 +322,7 @@ function matchCat(e){
  return null;
 }
 function process(data,staleHeader){
- if(!state.started)return;
+ if(!state.started||state.mode!=='OSM')return;
  var now=Date.now();
  var moved=0;
  if(state.lastFetchLat!=null)moved=haversine(state.lastFetchLat,state.lastFetchLon,state.lat,state.lon);
@@ -358,17 +372,26 @@ function process(data,staleHeader){
  if(state.stale)state.osmText+=' STALE';
  state.status='';
 }
-function doFetchApi(){
+function doFetchApi(signal){
  var url=api('/osapi?lat='+state.lat.toFixed(5)+'&lon='+state.lon.toFixed(5)+'&range='+state.range);
- return fetch(url).then(function(r){
+ return fetch(url,{signal:signal}).then(function(r){
   if(!r.ok)throw new Error('HTTP '+r.status);
   return r.json().then(function(data){
    return{data:data,stale:r.headers.get('X-RWR-Stale')==='1'};
   });
  });
 }
+function doFetchMar(signal){
+ var url=api('/mar?lat='+state.lat.toFixed(5)+'&lon='+state.lon.toFixed(5)+'&range='+state.range);
+ return fetch(url,{signal:signal}).then(function(r){
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  return r.json().then(function(data){
+   return{data:data,stale:false};
+  });
+ });
+}
 function processApi(data,staleHeader){
- if(!state.started)return;
+ if(!state.started||state.mode!=='OSAPI')return;
  var now=Date.now();
  var firstFetch=state.lastFetch===0;
  state.stale=!!staleHeader;
@@ -415,6 +438,41 @@ list.sort(function(a,b){return a.dist-b.dist;});
  state.fetchStart=null;
  state.osmText+=' +'+(ms/1000).toFixed(1)+'S';
  if(state.stale)state.osmText+=' STALE';
+  state.status='';
+}
+function processMar(data,staleHeader){
+ if(!state.started||state.mode!=='MAR')return;
+ var now=Date.now();
+ var firstFetch=state.lastFetch===0;
+ state.stale=false;
+ state.lastFetch=now;state.lastFetchLat=state.lat;state.lastFetchLon=state.lon;
+ var byId={};
+ state.threats.forEach(function(t){if(!t.isUser)byId[t.id]=t;});
+ var list=[],seen={};
+ (data.ships||[]).forEach(function(o){
+  if(o.lat==null||o.lon==null)return;
+  if(seen[o.id])return;seen[o.id]=1;
+  var old=byId[o.id];
+  if(old){
+   old.miss=0;
+   old.lat=o.lat;old.lon=o.lon;old.alt=0;old.vel=o.v;old.track=(o.t!=null?o.t:o.tg);old.cg=o.tg;old.cat=o.cat;
+   old.callsign=o.cs;old.osname=o.cs;
+   old.bearing=o.b;old.dist=o.d;
+   list.push(old);
+  }else{
+   list.push({id:o.id,symbol:'?',callsign:o.cs,osname:o.cs,lat:o.lat,lon:o.lon,
+    bearing:o.b,dist:o.d,priority:0,miss:0,alt:0,vel:o.v,track:(o.t!=null?o.t:o.tg),cg:o.tg,cat:o.cat});
+  }
+ });
+ list.sort(function(a,b){return a.dist-b.dist;});
+ state.threats=list;
+ syncUsers();
+ var fresh=false;
+ list.forEach(function(t){if(!t.isUser&&!known[t.id]){fresh=true;known[t.id]=1;state.messages.push('New contact, '+(t.callsign||'Unknown'));if(state.messages.length>6)state.messages.shift();}});
+ if(fresh&&!firstFetch&&state.sound)tryPlay(audioNew);
+ pickTop();
+ state.osmText='MAR '+fmtClock(now)+' '+list.length;
+ state.fetchStart=null;
  state.status='';
 }
 function sendPresence(){
@@ -447,8 +505,8 @@ function syncUsers(){
 function maybeFetch(){
  if(!state.started||state.refreshPending||state.lat==null)return;
  if(state.mode==='GND'){gndMaintain();return;}
- if(state.mode==='OSAPI'){
-   if(state.lastFetch===0||Date.now()-state.lastFetch>=2000)refresh();
+ if(state.mode==='OSAPI'||state.mode==='MAR'){
+   if(state.lastFetch===0||Date.now()-state.lastFetch>=(state.mode==='MAR'?3000:2000))refresh();
   return;
  }
  var moved=0;
@@ -461,21 +519,29 @@ function refresh(){
  if(state.mode==='GND'){state.refreshPending=false;gndEnsure();return;}
  state.refreshPending=true;
  state.fetchStart=Date.now();
- if(state.mode==='OSAPI'){
-  state.status='OSAPI WAIT';
-  doFetchApi().then(function(res){processApi(res.data,res.stale);}).catch(function(e){
+ var signal=fetchSignal();
+ var rid=++REFRESH_ID;
+ if(state.mode==='OSAPI'||state.mode==='MAR'){
+  var label=state.mode==='MAR'?'MAR':'OSAPI';
+  state.status=label+' WAIT';
+  var promise=state.mode==='MAR'
+   ?doFetchMar(signal).then(function(res){processMar(res.data,res.stale);})
+   :doFetchApi(signal).then(function(res){processApi(res.data,res.stale);});
+  promise.catch(function(e){
+   if(e&&e.name==='AbortError')return;
    var ms=state.fetchStart?Date.now()-state.fetchStart:0;
    state.fetchStart=null;
-   state.status='OSAPI ERR '+(e&&e.message?e.message.slice(0,40):'NO RESP')+(ms?' (+'+(ms/1000).toFixed(1)+'S)':'');
-  }).then(function(){state.refreshPending=false;});
+   state.status=label+' ERR '+(e&&e.message?e.message.slice(0,40):'NO RESP')+(ms?' (+'+(ms/1000).toFixed(1)+'S)':'');
+  }).then(function(){if(rid===REFRESH_ID)state.refreshPending=false;});
   return;
  }
  state.status='OSM WAIT';
- doFetch(buildQuery()).then(function(res){process(res.data,res.stale);}).catch(function(e){
+ doFetch(buildQuery(),signal).then(function(res){process(res.data,res.stale);}).catch(function(e){
+  if(e&&e.name==='AbortError')return;
   var ms=state.fetchStart?Date.now()-state.fetchStart:0;
   state.fetchStart=null;
   state.status='OSM ERR '+(e&&e.message?e.message.slice(0,40):'NO RESP')+(ms?' (+'+(ms/1000).toFixed(1)+'S)':'');
- }).then(function(){state.refreshPending=false;});
+ }).then(function(){if(rid===REFRESH_ID)state.refreshPending=false;});
 }
 
 function gndBbox(){
@@ -510,6 +576,7 @@ function gndSubscribe(){
   if(state.stopsActive)gndFetchStops();
 }
 function gndOnMessage(ev){
+ if(state.mode!=='GND')return;
  var m;
  try{m=JSON.parse(ev.data);}catch(e){return;}
  if(m.type==='connection_ack'){
@@ -579,7 +646,7 @@ function gndMaintain(){
   if(state.stopsActive)gndStopsSweep();
 }
 function processPubBatch(list){
- if(!state.started)return;
+ if(!state.started||state.mode!=='GND')return;
  var now=Date.now();
  var first=state.lastFetch===0;
  state.lastFetch=now;
@@ -631,7 +698,7 @@ function gndFetchStops(){
   if(!r.ok)throw new Error(r.status);
   return r.json();
  }).then(function(d){
-  if(!d||!d.features)return;
+  if(state.mode!=='GND'||!d||!d.features)return;
   var now=Date.now();
   var stops=[];
   d.features.forEach(function(f){
@@ -685,11 +752,12 @@ function cycleRange(){
  pickTop();
 }
  function toggleMode(){
-  var ms=['OSAPI','GND'];
+  var ms=['OSAPI','GND','MAR'];
   state.mode=ms[(ms.indexOf(state.mode)+1)%ms.length];
  localStorage.setItem('rwr.mode',state.mode);
  state.range=modeCfg().def;
  localStorage.setItem(modeCfg().key,String(state.range));
+  abortFetch();
   gndClose();
   state.stopsActive=false;
    state.threats=[];state.top=null;state.selectedId=null;known={};
@@ -982,15 +1050,17 @@ function braLines(sel){
  var alt=(state.mode==='OSAPI')?(sel.alt!=null?sel.alt:0):((state.gpsAlt!=null&&!isNaN(state.gpsAlt))?state.gpsAlt:0);
  var lines=[
   'B '+String(Math.round(tb)%360).padStart(4,' ')+'°',
-  'R '+fmtBRA(td),
-  'A '+fmtALT(alt)
+  'R '+fmtBRA(td)
  ];
- if(state.mode==='OSAPI'||state.mode==='GND'){
+ if(state.mode!=='MAR')lines.push('A '+fmtALT(alt));
+ if(state.mode==='OSAPI'||state.mode==='GND'||state.mode==='MAR'){
   if(sel.callsign)lines.unshift(sel.callsign.slice(0,8));
   var hd=sel.track!=null?String(Math.round(sel.track)%360).padStart(4,' ')+'°':' ---';
-  var sp=sel.vel!=null?(state.units==='IMP'?Math.round(sel.vel*1.943844):Math.round(sel.vel*3.6)):null;
+  var sp;
+  if(state.mode==='MAR')sp=sel.vel!=null?Math.round(sel.vel):null;
+  else sp=sel.vel!=null?(state.units==='IMP'?Math.round(sel.vel*1.943844):Math.round(sel.vel*3.6)):null;
   lines.push('H '+hd);
-  lines.push('S '+(sp!=null?String(sp).padStart(4,' ')+(state.units==='IMP'?'KT':'KM/H'):' ---'));
+  lines.push('S '+(sp!=null?String(sp).padStart(4,' ')+(state.mode==='MAR'||state.units==='IMP'?'KT':'KM/H'):' ---'));
  }
  if(state.mode==='OSAPI'){
   if(sel.sq)lines.push('Q '+sel.sq);
@@ -1193,6 +1263,7 @@ function powerOff(){
  state.rangePopup=false;
  stopSounds();
  stopTimers();
+abortFetch();
 gndClose();
   releaseWakeLock();
    state.threats=[];state.users=[];state.top=null;state.selectedId=null;state.status='';state.osmText=modeLabel()+' --:--:--';

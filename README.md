@@ -6,7 +6,7 @@ A web based Radar Warning Receiver for mobile phones.
 [Demo](https://falkp.no/rwr/)
 
 ## Explanation
-For fun and aviation nerding. This "RWR" simulator has three modes: OSM, air and ground.
+For fun and aviation nerding. This "RWR" simulator has four modes: OSM, air, ground and MAR.
 
 Click an object to target it. Hold top left to show real object names. If you get to close to a target, it will spike you.
 
@@ -16,6 +16,9 @@ The RWR shows objects from openstreetmap. Supermarkets are shown as "DS" (SAM si
 ### Air
 The RWR shows objects from [OpenSky Network](https://opensky-network.org/api), refreshed every 2s. Ranges 10KM/50KM.
 
+### Mar
+The RWR shows live ship positions from [AISStream](https://aisstream.io). AISStream only permits server-side connections, so the backend keeps one WebSocket to the stream (subscribed to the union of all active client bounding boxes, re-subscribing as you move) and the app polls it every 3s. Ships are shown as "MC". Ranges 1KM-50KM. Needs `AISSTREAM_KEY` in .env.
+
 ### Ground
 The RWR streams live vehicle positions from [Entur](https://developer.entur.no/docs/open-services/vehicle-positions) over a WebSocket push (`graphql-transport-ws`), within a bounding box that follows you. Ranges 0.5KM-5KM. Transport modes map to threat symbology: buses/coaches are "F" (or "F+" when their position is estimated, i.e. `monitored=false`), metro and trams are "SA", trains are "AE", and boats/ferries are "MC". All Entur requests identify with the `ET-Client-Name` header (default `rwr-rwr`, override with `?etclient=`).
 
@@ -24,7 +27,8 @@ The RWR streams live vehicle positions from [Entur](https://developer.entur.no/d
 - Download sound files from VTOL VR wiki and place in sounds/
 - A small python backend is needed as a proxy to OSM. Build and run: `podman build -t rwr . && podman run -it --rm -p 8000:8000 rwr`
 
-In .env add API keys. `RWR_API_BASE` (default empty = relative endpoints) is the
+In .env add API keys (`OPENSKY_CLIENT_ID`, `OPENSKY_CLIENT_SECRET`, `AISSTREAM_KEY`).
+`RWR_API_BASE` (default empty = relative endpoints) is the
 public base URL of this backend; the server injects it into the index.html it
 serves. To protect the daily credit budget, the backend tracks `X-Rate-Limit-Remaining` and stretches the cache TTL when fewer than 100 credits are left, and honors `X-Rate-Limit-Retry-After-Seconds` after a 429 so it stops querying until OpenSky allows retries.
 
