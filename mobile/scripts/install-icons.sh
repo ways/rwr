@@ -30,13 +30,27 @@ cat > "$RES/drawable/ic_launcher_foreground.xml" <<'EOF'
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-  <path android:strokeColor="#00ff00" android:strokeWidth="2.2" android:fillColor="#00000000"
-        android:pathData="M54,54 m-24,0 a24,24 0 1,1 48,0 a24,24 0 1,1 -48,0"/>
-  <path android:strokeColor="#008a2b" android:strokeWidth="1.4" android:fillColor="#00000000"
-        android:pathData="M54,54 m-11,0 a11,11 0 1,1 22,0 a11,11 0 1,1 -22,0"/>
-  <path android:strokeColor="#00ff00" android:strokeWidth="2.2" android:fillColor="#00000000"
-        android:pathData="M54,54 L78,30"/>
-  <path android:fillColor="#00ff00" android:pathData="M53,53 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0"/>
+  <path android:strokeColor="#00e200" android:strokeWidth="5.5" android:fillColor="#00000000"
+        android:pathData="M54,54 m-30,0 a30,30 0 1,1 60,0 a30,30 0 1,1 -60,0"/>
+  <path android:strokeColor="#008a2b" android:strokeWidth="3.5" android:fillColor="#00000000"
+        android:pathData="M54,54 m-14,0 a14,14 0 1,1 28,0 a14,14 0 1,1 -28,0"/>
+  <path android:strokeColor="#00e200" android:strokeWidth="5.5" android:fillColor="#00000000"
+        android:pathData="M54,54 L79.5,28.5"/>
+  <path android:fillColor="#00e200" android:pathData="M54,54 m-3,0 a3,3 0 1,1 6,0 a3,3 0 1,1 -6,0"/>
+</vector>
+EOF
+
+cat > "$RES/drawable/ic_launcher_monochrome.xml" <<'EOF'
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+  <path android:strokeColor="#ffffff" android:strokeWidth="5.5" android:fillColor="#00000000"
+        android:pathData="M54,54 m-30,0 a30,30 0 1,1 60,0 a30,30 0 1,1 -60,0"/>
+  <path android:strokeColor="#ffffff" android:strokeWidth="3.5" android:fillColor="#00000000"
+        android:pathData="M54,54 m-14,0 a14,14 0 1,1 28,0 a14,14 0 1,1 -28,0"/>
+  <path android:strokeColor="#ffffff" android:strokeWidth="5.5" android:fillColor="#00000000"
+        android:pathData="M54,54 L79.5,28.5"/>
+  <path android:fillColor="#ffffff" android:pathData="M54,54 m-3,0 a3,3 0 1,1 6,0 a3,3 0 1,1 -6,0"/>
 </vector>
 EOF
 

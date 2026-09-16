@@ -23,29 +23,29 @@ def draw_icon(size: int) -> Image.Image:
     def sw(frac: float) -> int:
         return max(1, int(round(size * frac)))
 
-    r_out = size * 0.40
+    r_out = size * 0.42
     d.ellipse(
         [cx - r_out, cy - r_out, cx + r_out, cy + r_out],
-        outline=(0, 255, 0, 255),
-        width=sw(0.02),
+        outline=(0, 226, 0, 255),
+        width=sw(0.06),
     )
-    r_in = size * 0.18
+    r_in = size * 0.19
     d.ellipse(
         [cx - r_in, cy - r_in, cx + r_in, cy + r_in],
         outline=(0, 138, 43, 255),
-        width=sw(0.012),
+        width=sw(0.045),
     )
-    dx, dy = 11.0, -10.0
+    dx, dy = 1.0, -1.0
     ln = math.hypot(dx, dy)
     dx, dy = dx / ln, dy / ln
     d.line(
         [cx, cy, cx + dx * r_out * 1.15, cy + dy * r_out * 1.15],
-        fill=(0, 255, 0, 255),
-        width=sw(0.02),
+        fill=(0, 226, 0, 255),
+        width=sw(0.06),
     )
-    r_dot = max(1, size * 0.012)
+    r_dot = max(1, size * 0.032)
     d.ellipse(
-        [cx - r_dot, cy - r_dot, cx + r_dot, cy + r_dot], fill=(0, 255, 0, 255)
+        [cx - r_dot, cy - r_dot, cx + r_dot, cy + r_dot], fill=(0, 226, 0, 255)
     )
     return img
 
