@@ -233,6 +233,53 @@ def _bearing(a_lat, a_lon, b_lat, b_lon):
     return (math.degrees(math.atan2(y, x)) + 360) % 360
 
 
+def _clean_ais_name(v):
+    if v is None:
+        return ""
+    return str(v).replace("@", " ").strip()
+
+
+def _ais_dimensions(dim):
+    if not isinstance(dim, dict):
+        return None, None
+    try:
+        length = float(dim.get("A") or 0) + float(dim.get("B") or 0)
+        beam = float(dim.get("C") or 0) + float(dim.get("D") or 0)
+    except (TypeError, ValueError):
+        return None, None
+    return (length if length > 0 else None, beam if beam > 0 else None)
+
+
+def _new_ship(mmsi):
+    return {
+        "id": mmsi,
+        "cs": mmsi,
+        "lat": None,
+        "lon": None,
+        "v": None,
+        "t": None,
+        "tg": None,
+        "nav": None,
+        "ty": None,
+        "len": None,
+        "bm": None,
+        "ts": time.time(),
+    }
+
+
+def _apply_static(ship, name, type_code, dim):
+    name = _clean_ais_name(name)
+    if name:
+        ship["cs"] = name
+    if _is_num(type_code):
+        ship["ty"] = int(type_code)
+    length, beam = _ais_dimensions(dim)
+    if length is not None:
+        ship["len"] = round(length, 1)
+    if beam is not None:
+        ship["bm"] = round(beam, 1)
+
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -480,7 +527,13 @@ class _AisStream:
             sub = {
                 "APIKey": AISSTREAM_KEY,
                 "BoundingBoxes": [[[b[0], b[2]], [b[1], b[3]]]],
-                "FilterMessageTypes": ["PositionReport"],
+                "FilterMessageTypes": [
+                    "PositionReport",
+                    "StandardClassBPositionReport",
+                    "ExtendedClassBPositionReport",
+                    "ShipStaticData",
+                    "StaticDataReport",
+                ],
             }
             ws.send(0x1, json.dumps(sub).encode())
             self.bbox = b
@@ -491,37 +544,85 @@ class _AisStream:
                 flush=True,
             )
 
+    _POSITION_TYPES = (
+        "PositionReport",
+        "StandardClassBPositionReport",
+        "ExtendedClassBPositionReport",
+    )
+
     def _handle(self, payload):
         try:
             m = json.loads(payload.decode("utf-8", "replace"))
         except (ValueError, TypeError):
             return
-        if m.get("MessageType") != "PositionReport":
-            return
+        mt = m.get("MessageType")
         md = m.get("MetaData") or {}
-        pr = (m.get("Message") or {}).get("PositionReport") or {}
-        mmsi = md.get("MMSI") or pr.get("UserID")
-        lat = pr.get("Latitude")
-        if lat is None:
-            lat = md.get("latitude")
-        lon = pr.get("Longitude")
-        if lon is None:
-            lon = md.get("longitude")
-        if mmsi is None or lat is None or lon is None:
+        msg = (m.get("Message") or {}).get(mt) or {}
+        mmsi = md.get("MMSI") or msg.get("UserID")
+        if mmsi is None:
             return
-        name = str(md.get("ShipName") or "").strip() or str(mmsi)
-        with self.lock:
-            self.ships[str(mmsi)] = {
-                "id": str(mmsi),
-                "cs": name,
-                "lat": lat,
-                "lon": lon,
-                "v": pr.get("Sog"),
-                "t": pr.get("Cog"),
-                "tg": pr.get("TrueHeading"),
-                "cat": md.get("ShipType"),
-                "ts": time.time(),
-            }
+        mmsi = str(mmsi)
+        now = time.time()
+        if mt in self._POSITION_TYPES:
+            lat = msg.get("Latitude")
+            if lat is None:
+                lat = md.get("latitude")
+            lon = msg.get("Longitude")
+            if lon is None:
+                lon = md.get("longitude")
+            if lat is None or lon is None:
+                return
+            with self.lock:
+                s = self.ships.get(mmsi)
+                if s is None:
+                    s = self.ships[mmsi] = _new_ship(mmsi)
+                name = _clean_ais_name(md.get("ShipName"))
+                if name:
+                    s["cs"] = name
+                s["lat"] = lat
+                s["lon"] = lon
+                s["v"] = msg.get("Sog")
+                s["t"] = msg.get("Cog")
+                tg = msg.get("TrueHeading")
+                if _is_num(tg) and 0 <= tg < 360:
+                    s["tg"] = tg
+                nav = msg.get("NavigationalStatus")
+                if _is_num(nav):
+                    s["nav"] = int(nav)
+                if mt == "ExtendedClassBPositionReport":
+                    _apply_static(
+                        s, msg.get("Name"), msg.get("Type"), msg.get("Dimension")
+                    )
+                s["ts"] = now
+            return
+        if mt == "ShipStaticData":
+            with self.lock:
+                s = self.ships.get(mmsi)
+                if s is None:
+                    s = self.ships[mmsi] = _new_ship(mmsi)
+                _apply_static(
+                    s,
+                    msg.get("Name") or md.get("ShipName"),
+                    msg.get("Type") or md.get("ShipType"),
+                    msg.get("Dimension"),
+                )
+                s["ts"] = now
+            return
+        if mt == "StaticDataReport":
+            ra = msg.get("ReportA") or {}
+            rb = msg.get("ReportB") or {}
+            with self.lock:
+                s = self.ships.get(mmsi)
+                if s is None:
+                    s = self.ships[mmsi] = _new_ship(mmsi)
+                _apply_static(
+                    s,
+                    ra.get("Name") or md.get("ShipName"),
+                    rb.get("ShipType") or md.get("ShipType"),
+                    rb.get("Dimension"),
+                )
+                s["ts"] = now
+            return
 
     def _prune(self):
         now = time.time()
@@ -764,6 +865,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ships = []
             if AIS.connected:
                 for s in AIS.ships.values():
+                    if s.get("lat") is None or s.get("lon") is None:
+                        continue
                     d = _haversine(lat, lon, s["lat"], s["lon"])
                     if d > rng:
                         continue

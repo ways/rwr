@@ -205,7 +205,7 @@ function threatGlyph(t){
  if(t.isUser)return{glyph:'26',hat:false};
  if(t.isStop)return{glyph:'A',hat:false};
  if(state.mode==='GND')return{glyph:gndUnit(t.mode,t.monitored),hat:false};
- if(state.mode==='MAR')return{glyph:'MC',hat:false};
+ if(state.mode==='MAR')return{glyph:(t.len!=null&&t.len<12.192)?'LR':'MC',hat:false};
  return{glyph:threatType(t),hat:t.cat!==16&&t.cat!==17&&!(t.onGround||t.alt===0)};
 }
 function threatScreen(t,hdg,R,innerR,cx,cy){
@@ -455,13 +455,15 @@ function processMar(data,staleHeader){
   var old=byId[o.id];
   if(old){
    old.miss=0;
-   old.lat=o.lat;old.lon=o.lon;old.alt=0;old.vel=o.v;old.track=(o.t!=null?o.t:o.tg);old.cg=o.tg;old.cat=o.cat;
+   old.lat=o.lat;old.lon=o.lon;old.alt=0;old.vel=o.v;old.track=(o.t!=null?o.t:o.tg);old.cg=o.tg;
+   old.nav=o.nav;old.ty=o.ty;old.len=o.len;old.bm=o.bm;
    old.callsign=o.cs;old.osname=o.cs;
    old.bearing=o.b;old.dist=o.d;
    list.push(old);
   }else{
    list.push({id:o.id,symbol:'?',callsign:o.cs,osname:o.cs,lat:o.lat,lon:o.lon,
-    bearing:o.b,dist:o.d,priority:0,miss:0,alt:0,vel:o.v,track:(o.t!=null?o.t:o.tg),cg:o.tg,cat:o.cat});
+    bearing:o.b,dist:o.d,priority:0,miss:0,alt:0,vel:o.v,track:(o.t!=null?o.t:o.tg),cg:o.tg,
+    nav:o.nav,ty:o.ty,len:o.len,bm:o.bm});
   }
  });
  list.sort(function(a,b){return a.dist-b.dist;});
@@ -1034,6 +1036,8 @@ function gndOcc(o){
  var m={manySeatsAvailable:'MANY',fewSeatsAvailable:'FEW',standingRoomOnly:'STAND',full:'FULL',notAcceptingPassengers:'NOBD'};
  return m[o]||o;
 }
+var NAV_TEXT=['UNDER WAY','AT ANCHOR','NOT UNDER CMD','RESTRICTED','DEEP DRAFT','MOORED','AGROUND','FISHING','SAILING','HSC','WIG','TOWING','PUSHING','RESERVED','AIS-SART','UNDEFINED'];
+function navText(n){return (n!=null&&n>=0&&n<NAV_TEXT.length)?NAV_TEXT[n]:null;}
 function braLines(sel){
  if(sel.isStop){
   var sb=(state.lat!=null)?bearing(state.lat,state.lon,sel.lat,sel.lon):sel.bearing;
@@ -1066,6 +1070,10 @@ function braLines(sel){
   if(sel.sq)lines.push('Q '+sel.sq);
   if(sel.spi)lines.push('SPI');
  }
+ if(state.mode==='MAR'){
+  var nt=navText(sel.nav);
+  if(nt)lines.push('NS '+nt);
+ }
  if(state.mode==='GND'){
   if(sel.delay!=null){var dm=Math.round(sel.delay/60);lines.push('D '+(dm>=0?'+':'')+dm+'MIN');}
   var occ=gndOcc(sel.occupancy);
@@ -1095,6 +1103,12 @@ function drawBRA(R){
  ctx.fillStyle=GREEN;ctx.textAlign='left';ctx.textBaseline='middle';
  ctx.font='bold '+b.fs+'px HornetDisplay,monospace';
  b.lines.forEach(function(l,i){ctx.fillText(l,b.bx+b.pad,b.by+b.pad+b.lh*(i+0.5));});
+}
+function objectInfoUrl(sel){
+ if(!sel||!sel.id)return null;
+ if(state.mode==='OSAPI')return 'https://map.opensky-network.org/?icao='+encodeURIComponent(sel.id);
+ if(state.mode==='MAR')return 'https://nais.kystverket.no/aisstream/'+encodeURIComponent(sel.id);
+ return null;
 }
 function loop(){draw();if(state.started)requestAnimationFrame(loop);}
 window.addEventListener('resize',resize);
@@ -1151,6 +1165,7 @@ btnRng.addEventListener('pointerup',function(){
 btnRng.addEventListener('pointercancel',function(){clearTimeout(rngTimer);});
 btnSnd.addEventListener('click',toggleSound);
 canvas.addEventListener('click',function(e){
+ if(braHoldFired){braHoldFired=false;return;}
  if(!state.started)return;
  var rect=canvas.getBoundingClientRect();
  var x=e.clientX-rect.left,y=e.clientY-rect.top;
@@ -1185,6 +1200,42 @@ canvas.addEventListener('click',function(e){
  });
  state.selectedId=hit?hit.id:null;
 });
+var braHoldTimer=null,braHoldStart=null,braHoldFired=false;
+function braSelAt(x,y){
+ if(!state.started||!state.selectedId)return null;
+ var R=Math.min(W,H)/2-20;
+ if(R<60)return null;
+ var sel=null;
+ state.threats.forEach(function(t){if(t.id===state.selectedId)sel=t;});
+ if(!sel)return null;
+ var b=braBox(R,sel);
+ if(x>=b.bx&&x<=b.bx+b.w&&y>=b.by&&y<=b.by+b.h)return sel;
+ return null;
+}
+canvas.addEventListener('pointerdown',function(e){
+ clearTimeout(braHoldTimer);braHoldFired=false;braHoldStart=null;
+ var rect=canvas.getBoundingClientRect();
+ var x=e.clientX-rect.left,y=e.clientY-rect.top;
+ var sel=braSelAt(x,y);
+ if(!sel)return;
+ var url=objectInfoUrl(sel);
+ if(!url)return;
+ braHoldStart={x:x,y:y};
+ braHoldTimer=setTimeout(function(){
+  braHoldFired=true;braHoldStart=null;
+  if(navigator.vibrate){try{navigator.vibrate(30);}catch(err){}}
+  window.open(url,'_blank','noopener');
+ },4000);
+});
+canvas.addEventListener('pointerup',function(){clearTimeout(braHoldTimer);braHoldStart=null;});
+canvas.addEventListener('pointercancel',function(){clearTimeout(braHoldTimer);braHoldStart=null;});
+canvas.addEventListener('pointermove',function(e){
+ if(!braHoldStart)return;
+ var rect=canvas.getBoundingClientRect();
+ var x=e.clientX-rect.left,y=e.clientY-rect.top;
+ if(Math.hypot(x-braHoldStart.x,y-braHoldStart.y)>14){clearTimeout(braHoldTimer);braHoldStart=null;}
+});
+canvas.addEventListener('contextmenu',function(e){if(braHoldStart||braHoldFired)e.preventDefault();});
 
 var wakeLockObj=null;
 var geoStarted=false;

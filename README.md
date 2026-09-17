@@ -8,7 +8,7 @@ A web based Radar Warning Receiver for mobile phones.
 ## Explanation
 For fun and aviation nerding. This "RWR" simulator has four modes: OSM, air, ground and MAR.
 
-Click an object to target it. Hold top left to show real object names. If you get to close to a target, it will spike you.
+Click an object to target it. Hold top left to show real object names. Hold the BRA panel (bottom right) for 4s to open the object on an external site: OpenSky for air targets, Kystverket for ships (no action for ground). If you get to close to a target, it will spike you.
 
 ### OSM
 The RWR shows objects from openstreetmap. Supermarkets are shown as "DS" (SAM sites), fuel stations are "4" (MAD4, long range missiles), antennas are "EW" (early warning radar).
@@ -17,7 +17,7 @@ The RWR shows objects from openstreetmap. Supermarkets are shown as "DS" (SAM si
 The RWR shows objects from [OpenSky Network](https://opensky-network.org/api), refreshed every 2s. Ranges 10KM/50KM.
 
 ### Mar
-The RWR shows live ship positions from [AISStream](https://aisstream.io). AISStream only permits server-side connections, so the backend keeps one WebSocket to the stream (subscribed to the union of all active client bounding boxes, re-subscribing as you move) and the app polls it every 3s. Ships are shown as "MC". Ranges 1KM-50KM. Needs `AISSTREAM_KEY` in .env.
+The RWR shows live ship positions from [AISStream](https://aisstream.io). AISStream only permits server-side connections, so the backend keeps one WebSocket to the stream (subscribed to the union of all active client bounding boxes, re-subscribing as you move) and the app polls it every 3s. Class A and Class B position reports are merged with static/voyage data (type 5/19/24) keyed by MMSI, so vessels carry ship type, length and beam, and the BRA panel shows the text form of the AIS navigational status. Ships are shown as "MC", or "LR" when their length is known to be under 40 ft. Ranges 1KM-50KM. Needs `AISSTREAM_KEY` in .env.
 
 ### Ground
 The RWR streams live vehicle positions from [Entur](https://developer.entur.no/docs/open-services/vehicle-positions) over a WebSocket push (`graphql-transport-ws`), within a bounding box that follows you. Ranges 0.5KM-5KM. Transport modes map to threat symbology: buses/coaches are "F" (or "F+" when their position is estimated, i.e. `monitored=false`), metro and trams are "SA", trains are "AE", and boats/ferries are "MC". All Entur requests identify with the `ET-Client-Name` header (default `rwr-rwr`, override with `?etclient=`).
