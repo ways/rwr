@@ -46,8 +46,9 @@ var SOUND_MS=1500;
 var MODE_CFG={
  OSM:{ranges:[500,1000,2000,3000,5000],def:1000,max:5000,drop:8000,lock:200,key:'rwr.rng'},
  OSAPI:{ranges:[10000,50000],def:10000,max:50000,drop:60000,lock:2000,key:'rwr.rngApi'},
-  GND:{ranges:[500,1000,2000,3000,5000],def:5000,max:5000,drop:100000,lock:200,key:'rwr.rngGnd'},
-  MAR:{ranges:[1000,5000,10000,50000],def:5000,max:50000,drop:60000,lock:2000,key:'rwr.rngMar'}
+   GND:{ranges:[500,1000,2000,3000,5000],def:5000,max:5000,drop:100000,lock:200,key:'rwr.rngGnd'},
+   MAR:{ranges:[1000,5000,10000,50000],def:5000,max:50000,drop:60000,lock:2000,key:'rwr.rngMar'},
+   SAT:{ranges:[50000,200000,500000],def:500000,max:500000,drop:600000,lock:40000,key:'rwr.rngSat'}
 };
 var CACHE_KEY='rwr.cache';
 var CACHE_MATCH_M=1000;
@@ -104,8 +105,8 @@ var CATEGORIES=[
 function loadNum(k,ranges,d){var v=parseInt(localStorage.getItem(k),10);return ranges.indexOf(v)>=0?v:d;}
 function loadBool(k,d){var v=localStorage.getItem(k);return v===null?d:v==='1';}
 function modeCfg(){return MODE_CFG[state.mode];}
-function modeLabel(){return state.mode==='OSM'?'OSM':state.mode==='GND'?'GND':state.mode==='MAR'?'MAR':'SENSOR';}
-function modeBtnLabel(){return state.mode==='OSAPI'?'AIR':state.mode==='GND'?'GND':state.mode==='MAR'?'MAR':'OSM';}
+function modeLabel(){return state.mode==='OSM'?'OSM':state.mode==='GND'?'GND':state.mode==='MAR'?'MAR':state.mode==='SAT'?'SAT':'SENSOR';}
+function modeBtnLabel(){return state.mode==='OSAPI'?'AIR':state.mode==='GND'?'GND':state.mode==='MAR'?'MAR':state.mode==='SAT'?'SAT':'OSM';}
 function fmtClock(t){var d=new Date(t);
  function p2(n){return String(n).padStart(2,'0');}
  return p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds());
@@ -132,12 +133,12 @@ function toggleUnits(){
 }
 var savedMode=localStorage.getItem('rwr.mode');
 var state={
- mode:(savedMode==='OSAPI'||savedMode==='GND'||savedMode==='MAR')?savedMode:'OSAPI',
+ mode:(savedMode==='OSAPI'||savedMode==='GND'||savedMode==='MAR'||savedMode==='SAT')?savedMode:'OSAPI',
  lat:null,lon:null,gpsFix:false,gpsHdg:null,gpsText:'GPS ---',gpsAlt:null,gpsSpeed:null,
  headingRaw:null,headingSource:'none',
  simLat:null,simLon:null,simHdg:null,
     threats:[],users:[],stops:[],stopsActive:false,top:null,selectedId:null,lastFetch:0,lastFetchLat:null,lastFetchLon:null,
-  refreshPending:false,started:false,status:'POWER OFF',osmText:(savedMode==='OSAPI'||savedMode==='GND'||savedMode==='MAR'?savedMode:'OSAPI')+' --:--:--',fetchStart:null,stale:false,cacheTried:false,
+  refreshPending:false,started:false,status:'POWER OFF',osmText:(savedMode==='OSAPI'||savedMode==='GND'||savedMode==='MAR'||savedMode==='SAT'?savedMode:'OSAPI')+' --:--:--',fetchStart:null,stale:false,cacheTried:false,
  range:null,sound:loadBool('rwr.snd',true),units:localStorage.getItem('rwr.units')==='IMP'?'IMP':'MET',boost:false,rangePopup:false,
  messages:[],_lastStatus:null,_lastTxt:null
 };
@@ -201,9 +202,25 @@ function gndUnit(mode,monitored){
  if(mode==='FERRY')return'MC';
  return'?';
 }
+function satGlyph(t){
+ var n=(t.callsign||'').toUpperCase();
+ var g;
+ if(/STARLINK/.test(n))g='ST';
+ else if(/ONEWEB/.test(n))g='OW';
+ else if(/IRIDIUM/.test(n))g='IR';
+ else if(/GLOBALSTAR/.test(n))g='GS';
+ else if(/GPS|NAVSTAR|GALILEO|GLONASS|BEIDOU/.test(n))g='GN';
+ else if(/NOAA|METOP|SUOMI|JPSS|GOES|METEOSAT|HIMAWARI|FENGYUN|SENTINEL|LANDSAT|TERRA|AQUA/.test(n))g='WX';
+ else if(/ISS|CSS|TIANGONG|TIANHE|MIR/.test(n))g='SS';
+ else if(t.alt!=null&&t.alt>=25000000)g='G';
+ else if(t.alt!=null&&t.alt>=5000000)g='N';
+ else g='S';
+ return{glyph:g,hat:t.alt!=null&&t.alt>=5000000};
+}
 function threatGlyph(t){
  if(t.isUser)return{glyph:'26',hat:false};
  if(t.isStop)return{glyph:'A',hat:false};
+ if(state.mode==='SAT')return satGlyph(t);
  if(state.mode==='GND')return{glyph:gndUnit(t.mode,t.monitored),hat:false};
  if(state.mode==='MAR')return{glyph:(t.len!=null&&t.len<12.192)?'LR':'MC',hat:false};
  return{glyph:threatType(t),hat:t.cat!==16&&t.cat!==17&&!(t.onGround||t.alt===0)};
@@ -390,6 +407,15 @@ function doFetchMar(signal){
   });
  });
 }
+function doFetchSat(signal){
+ var url=api('/sat?lat='+state.lat.toFixed(5)+'&lon='+state.lon.toFixed(5)+'&range='+state.range);
+ return fetch(url,{signal:signal}).then(function(r){
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  return r.json().then(function(data){
+   return{data:data,stale:r.headers.get('X-RWR-Stale')==='1'};
+  });
+ });
+}
 function processApi(data,staleHeader){
  if(!state.started||state.mode!=='OSAPI')return;
  var now=Date.now();
@@ -477,11 +503,45 @@ function processMar(data,staleHeader){
  state.fetchStart=null;
  state.status='';
 }
+function processSat(data,staleHeader){
+ if(!state.started||state.mode!=='SAT')return;
+ var now=Date.now();
+ var firstFetch=state.lastFetch===0;
+ state.stale=!!staleHeader;
+ state.lastFetch=now;state.lastFetchLat=state.lat;state.lastFetchLon=state.lon;
+ var byId={};
+ state.threats.forEach(function(t){if(!t.isUser)byId[t.id]=t;});
+ var list=[],seen={};
+ (data.sats||[]).forEach(function(o){
+  if(seen[o.id])return;seen[o.id]=1;
+  var old=byId[o.id];
+  if(old){
+   old.miss=0;
+   old.callsign=o.cs;old.osname=o.cs;
+   old.bearing=o.az;old.dist=o.sub;
+   old.rng=o.rng;old.alt=o.alt;old.el=o.el;old.lit=o.lit;old.vel=o.vel;
+   list.push(old);
+  }else{
+   list.push({id:o.id,symbol:'S',callsign:o.cs,osname:o.cs,bearing:o.az,dist:o.sub,priority:0,miss:0,
+    rng:o.rng,alt:o.alt,el:o.el,lit:o.lit,vel:o.vel});
+  }
+ });
+ list.sort(function(a,b){return a.dist-b.dist;});
+ state.threats=list;
+ syncUsers();
+ var fresh=false;
+ list.forEach(function(t){if(!t.isUser&&!known[t.id]){fresh=true;known[t.id]=1;state.messages.push('New contact, '+(t.callsign||'Unknown'));if(state.messages.length>6)state.messages.shift();}});
+ if(fresh&&!firstFetch&&state.sound)tryPlay(audioNew);
+ pickTop();
+ state.osmText='SAT '+fmtClock(now)+' '+list.length;
+ state.fetchStart=null;
+ state.status='';
+}
 function sendPresence(){
  if(!state.started||state.lat==null)return;
- fetch(api('/presence'),{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({id:UID,
-   lat:state.lat.toFixed(5),lon:state.lon.toFixed(5),range:state.range,
+fetch(api('/presence'),{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({id:UID,
+    lat:state.lat.toFixed(5),lon:state.lon.toFixed(5),range:Math.min(state.range,50000),
    hdg:Math.round(effectiveHeading()),
    alt:state.gpsAlt!=null&&!isNaN(state.gpsAlt)?Math.round(state.gpsAlt):null,
    spd:state.gpsSpeed!=null&&!isNaN(state.gpsSpeed)?Math.round(state.gpsSpeed):null})})
@@ -507,7 +567,7 @@ function syncUsers(){
 function maybeFetch(){
  if(!state.started||state.refreshPending||state.lat==null)return;
  if(state.mode==='GND'){gndMaintain();return;}
- if(state.mode==='OSAPI'||state.mode==='MAR'){
+ if(state.mode==='OSAPI'||state.mode==='MAR'||state.mode==='SAT'){
    if(state.lastFetch===0||Date.now()-state.lastFetch>=(state.mode==='MAR'?3000:2000))refresh();
   return;
  }
@@ -523,12 +583,13 @@ function refresh(){
  state.fetchStart=Date.now();
  var signal=fetchSignal();
  var rid=++REFRESH_ID;
- if(state.mode==='OSAPI'||state.mode==='MAR'){
-  var label=state.mode==='MAR'?'MAR':'OSAPI';
+ if(state.mode==='OSAPI'||state.mode==='MAR'||state.mode==='SAT'){
+  var label=state.mode==='OSAPI'?'OSAPI':state.mode==='SAT'?'SAT':'MAR';
   state.status=label+' WAIT';
-  var promise=state.mode==='MAR'
-   ?doFetchMar(signal).then(function(res){processMar(res.data,res.stale);})
-   :doFetchApi(signal).then(function(res){processApi(res.data,res.stale);});
+  var promise;
+  if(state.mode==='MAR')promise=doFetchMar(signal).then(function(res){processMar(res.data,res.stale);});
+  else if(state.mode==='SAT')promise=doFetchSat(signal).then(function(res){processSat(res.data,res.stale);});
+  else promise=doFetchApi(signal).then(function(res){processApi(res.data,res.stale);});
   promise.catch(function(e){
    if(e&&e.name==='AbortError')return;
    var ms=state.fetchStart?Date.now()-state.fetchStart:0;
@@ -754,7 +815,7 @@ function cycleRange(){
  pickTop();
 }
  function toggleMode(){
-  var ms=['OSAPI','GND','MAR'];
+  var ms=['OSAPI','GND','MAR','SAT'];
   state.mode=ms[(ms.indexOf(state.mode)+1)%ms.length];
  localStorage.setItem('rwr.mode',state.mode);
  state.range=modeCfg().def;
@@ -1051,6 +1112,17 @@ function braLines(sel){
  var et=sel;
  var tb=(state.lat!=null&&et.lat!=null)?bearing(state.lat,state.lon,et.lat,et.lon):sel.bearing;
  var td=(state.lat!=null&&et.lat!=null)?haversine(state.lat,state.lon,et.lat,et.lon):sel.dist;
+ if(state.mode==='SAT'){
+  return[
+   (sel.callsign||'SAT').slice(0,8),
+   'B '+String(Math.round(tb)%360).padStart(4,' ')+'°',
+   'R '+fmtBRA(sel.rng),
+   'A '+Math.round((sel.alt!=null?sel.alt:0)/1000)+'KM',
+   'EL '+(sel.el!=null&&sel.el>0?'+':'')+Math.round(sel.el!=null?sel.el:0)+'°',
+   sel.lit?'VIS':'DARK',
+   'S '+(sel.vel!=null?(sel.vel/1000).toFixed(1)+'KM/S':'---')
+  ];
+ }
  var alt=(state.mode==='OSAPI')?(sel.alt!=null?sel.alt:0):((state.gpsAlt!=null&&!isNaN(state.gpsAlt))?state.gpsAlt:0);
  var lines=[
   'B '+String(Math.round(tb)%360).padStart(4,' ')+'°',
@@ -1108,6 +1180,7 @@ function objectInfoUrl(sel){
  if(!sel||!sel.id)return null;
  if(state.mode==='OSAPI')return 'https://map.opensky-network.org/?icao='+encodeURIComponent(sel.id);
  if(state.mode==='MAR')return 'https://nais.kystverket.no/aisstream/'+encodeURIComponent(sel.id);
+ if(state.mode==='SAT')return 'https://www.n2yo.com/satellite/?s='+encodeURIComponent(sel.id);
  return null;
 }
 function loop(){draw();if(state.started)requestAnimationFrame(loop);}

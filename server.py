@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import base64
 import hashlib
+import http.cookiejar
 import http.server
 import json
 import math
@@ -17,6 +18,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from datetime import datetime, timezone
+
+try:
+    from sgp4.api import Satrec, jday
+except ImportError:
+    Satrec = None
+    jday = None
 
 ENDPOINT = "https://overpass-api.de/api/interpreter"
 CACHE = {}
@@ -61,6 +69,26 @@ AISSTREAM_KEY = (
 AISSTREAM_SHIP_TTL = 600.0
 AISSTREAM_ACTIVE_TTL = 20.0
 AISSTREAM_USER_AGENT = "rwr/1.0 (https://github.com/ways/rwr)"
+
+SAT_BASE = "https://www.space-track.org"
+SAT_LOGIN = SAT_BASE + "/ajaxauth/login"
+SAT_QUERY = (
+    "/basicspacedata/query/class/gp/"
+    "OBJECT_TYPE/PAYLOAD/DECAY_DATE/null-val/NORAD_CAT_ID/%3C100000/"
+    "EPOCH/%3Enow-30/orderby/NORAD_CAT_ID/format/tle"
+)
+SPACETRACK_USER = os.environ.get("SPACETRACK_USER", "").strip()
+SPACETRACK_PASS = os.environ.get("SPACETRACK_PASS", "").strip()
+SAT_ENABLED = bool(SPACETRACK_USER and SPACETRACK_PASS)
+SAT_CACHE_FILE = "sat.tle"
+SAT_CATALOG_TTL = 6 * 3600.0
+SAT_CELL_TTL = 15.0
+SAT_CELL_MAX_AGE = 600.0
+SAT_MAX_SATS = 50
+SAT_MAX_SUB = 500000.0
+SAT_MIN_RNG = 10000
+SAT_MAX_RNG = 1000000
+SAT_COMPUTE_LOCK = threading.Lock()
 
 PRESENCE = {}
 PRESENCE_TTL = 60.0
@@ -231,6 +259,108 @@ def _bearing(a_lat, a_lon, b_lat, b_lon):
     y = math.sin(d_lon) * math.cos(p2)
     x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(d_lon)
     return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+_EARTH_A = 6378.137
+_EARTH_F = 1.0 / 298.257223563
+_EARTH_E2 = _EARTH_F * (2.0 - _EARTH_F)
+_EARTH_R = 6371.0
+
+
+def _gmst(jd):
+    """Greenwich mean sidereal time (radians) for a Julian date."""
+    t = (jd - 2451545.0) / 36525.0
+    g = (
+        280.46061837
+        + 360.98564736629 * (jd - 2451545.0)
+        + 0.000387933 * t * t
+        - t * t * t / 38710000.0
+    )
+    return math.radians(g % 360.0)
+
+
+def _ecef_from_eci(r, gmst):
+    """Rotate an ECI (TEME) position vector to ECEF."""
+    x, y, z = r
+    c, s = math.cos(gmst), math.sin(gmst)
+    return (c * x + s * y, -s * x + c * y, z)
+
+
+def _ecef_to_geodetic(ecef):
+    """ECEF km -> (lat deg, lon deg, altitude km) by iteration."""
+    x, y, z = ecef
+    lon = math.atan2(y, x)
+    p = math.hypot(x, y)
+    lat = math.atan2(z, p * (1.0 - _EARTH_E2))
+    for _ in range(8):
+        n = _EARTH_A / math.sqrt(1.0 - _EARTH_E2 * math.sin(lat) ** 2)
+        h = p / math.cos(lat) - n
+        lat = math.atan2(z, p * (1.0 - _EARTH_E2 * n / (n + h)))
+    return (math.degrees(lat), math.degrees(lon) % 360.0, h)
+
+
+def _observer_ecef(lat_deg, lon_deg):
+    lat = math.radians(lat_deg)
+    lon = math.radians(lon_deg)
+    n = _EARTH_A / math.sqrt(1.0 - _EARTH_E2 * math.sin(lat) ** 2)
+    return (
+        n * math.cos(lat) * math.cos(lon),
+        n * math.cos(lat) * math.sin(lon),
+        n * (1.0 - _EARTH_E2) * math.sin(lat),
+    )
+
+
+def _topocentric(sat_ecef, obs_ecef, lat_deg, lon_deg):
+    """Azimuth (deg), elevation (deg), slant range (m) of sat as seen from observer."""
+    dx = sat_ecef[0] - obs_ecef[0]
+    dy = sat_ecef[1] - obs_ecef[1]
+    dz = sat_ecef[2] - obs_ecef[2]
+    lat = math.radians(lat_deg)
+    lon = math.radians(lon_deg)
+    east = -math.sin(lon) * dx + math.cos(lon) * dy
+    north = (
+        -math.sin(lat) * math.cos(lon) * dx
+        - math.sin(lat) * math.sin(lon) * dy
+        + math.cos(lat) * dz
+    )
+    up = (
+        math.cos(lat) * math.cos(lon) * dx
+        + math.cos(lat) * math.sin(lon) * dy
+        + math.sin(lat) * dz
+    )
+    rng = math.sqrt(east * east + north * north + up * up)
+    el = math.asin(max(-1.0, min(1.0, up / rng)))
+    az = (math.degrees(math.atan2(east, north)) + 360.0) % 360.0
+    return (az, math.degrees(el), rng * 1000.0)
+
+
+def _sun_eci(jd):
+    """Low-precision unit vector toward the Sun in inertial (equatorial) coords."""
+    t = (jd - 2451545.0) / 36525.0
+    L = math.radians((280.460 + 36000.770 * t) % 360.0)
+    M = math.radians((357.528 + 35999.050 * t) % 360.0)
+    eps = math.radians(23.439291 - 0.0130042 * t)
+    lam = (
+        L
+        + math.radians(1.914666) * math.sin(M)
+        + math.radians(0.019994) * math.sin(2.0 * M)
+    )
+    return (
+        math.cos(lam),
+        math.cos(eps) * math.sin(lam),
+        math.sin(eps) * math.sin(lam),
+    )
+
+
+def _parse_tle_lines(text):
+    """Parse 3LE/TLE text into (name, line1, line2) tuples, tolerating 2-line blocks."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    out = []
+    for i in range(len(lines) - 1):
+        if lines[i].startswith("1 ") and lines[i + 1].startswith("2 "):
+            name = lines[i - 1] if i > 0 and not lines[i - 1].startswith(("1 ", "2 ")) else ""
+            out.append((name, lines[i], lines[i + 1]))
+    return out
 
 
 def _clean_ais_name(v):
@@ -634,6 +764,197 @@ class _AisStream:
 AIS = _AisStream()
 
 
+class _SatTracker:
+    """Fetches the space-track payload catalog and, on demand, propagates all
+    payloads for the requested observer cell into az/el/slant/subpoint data."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.cats = None  # [(name, norad_id, Satrec), ...]
+        self.cats_ts = 0.0
+        self.cells = {}  # "%.2f,%.2f" -> {"data": [...], "ts": ts}
+        self.disabled = not SAT_ENABLED or Satrec is None
+        self._stop = False
+        self._thread = None
+        self._wake = threading.Event()
+        self._backoff = 5.0
+
+    def start(self):
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _kick(self):
+        self._wake.set()
+
+    def _run(self):
+        if self.disabled:
+            return
+        self._load_cached()
+        while not self._stop:
+            try:
+                if self.cats is None or time.time() - self.cats_ts > SAT_CATALOG_TTL:
+                    self.refresh_catalog()
+                    self._backoff = 5.0
+                self.prune()
+                self._wake.wait(60.0)
+                self._wake.clear()
+            except OSError as e:
+                print(
+                    f"[{time.strftime('%H:%M:%S')}] space-track -> {e} "
+                    f"(backoff {self._backoff:.0f}s)",
+                    flush=True,
+                )
+                self._backoff = min(self._backoff * 2, 600.0)
+                self._wake.wait(self._backoff)
+                self._wake.clear()
+
+    def _load_cached(self):
+        try:
+            if time.time() - os.stat(SAT_CACHE_FILE).st_mtime > SAT_CATALOG_TTL:
+                return
+            with open(SAT_CACHE_FILE, "r") as f:
+                text = f.read()
+        except OSError:
+            return
+        cats = self._build_cats(_parse_tle_lines(text))
+        if cats:
+            with self.lock:
+                self.cats = cats
+                self.cats_ts = time.time()
+            print(
+                f"[{time.strftime('%H:%M:%S')}] space-track catalog from cache "
+                f"{len(cats)} payloads",
+                flush=True,
+            )
+
+    @staticmethod
+    def _build_cats(recs):
+        cats = []
+        for name, l1, l2 in recs:
+            try:
+                sat = Satrec.twoline2rv(l1, l2)
+            except ValueError:
+                continue
+            m = re.match(r"1\s+(\d{5})", l1)
+            norad = int(m.group(1)) if m else 0
+            name = (name or "").strip() or "SAT%d" % norad
+            cats.append((name, norad, sat))
+        return cats
+
+    def refresh_catalog(self):
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        body = urllib.parse.urlencode(
+            {"identity": SPACETRACK_USER, "password": SPACETRACK_PASS}
+        ).encode()
+        req = urllib.request.Request(SAT_LOGIN, data=body, method="POST")  # nosec B310 - constant https URL
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+        with opener.open(req, timeout=30) as resp:
+            login = resp.read().decode("utf-8", "replace")
+        if "Failed" in login:
+            raise OSError("space-track login failed")
+        req2 = urllib.request.Request(SAT_BASE + SAT_QUERY)  # nosec B310 - constant https URL
+        with opener.open(req2, timeout=120) as resp2:
+            text = resp2.read().decode("utf-8", "replace")
+        cats = self._build_cats(_parse_tle_lines(text))
+        if not cats:
+            raise OSError("no TLE records returned")
+        with self.lock:
+            self.cats = cats
+            self.cats_ts = time.time()
+        try:
+            with open(SAT_CACHE_FILE, "w") as f:
+                f.write(text)
+        except OSError:
+            pass
+        print(
+            "[%s] space-track catalog %d payloads"
+            % (time.strftime("%H:%M:%S"), len(cats)),
+            flush=True,
+        )
+
+    def prune(self):
+        now = time.time()
+        with self.lock:
+            for k in [k for k, v in self.cells.items() if now - v["ts"] > SAT_CELL_MAX_AGE]:
+                del self.cells[k]
+
+    def compute(self, lat, lon):
+        with self.lock:
+            cats = self.cats
+        if not cats:
+            return None
+        now = datetime.now(timezone.utc)
+        jd, fr = jday(
+            now.year, now.month, now.day, now.hour, now.minute,
+            now.second + now.microsecond / 1e6,
+        )
+        gmst = _gmst(jd + fr)
+        obs = _observer_ecef(lat, lon)
+        sun = _sun_eci(jd + fr)
+        out = []
+        for name, norad, srec in cats:
+            try:
+                err, r, v = srec.sgp4(jd, fr)
+            except (OSError, ValueError, TypeError):
+                continue
+            if err or r is None:
+                continue
+            ecef = _ecef_from_eci(r, gmst)
+            plat, plon, halt = _ecef_to_geodetic(ecef)
+            dsub = _haversine(lat, lon, plat, plon)
+            if dsub > SAT_MAX_SUB:
+                continue
+            az, el, rng = _topocentric(ecef, obs, lat, lon)
+            if el < 1.0:
+                continue
+            du = r[0] * sun[0] + r[1] * sun[1] + r[2] * sun[2]
+            len2 = r[0] ** 2 + r[1] ** 2 + r[2] ** 2
+            lit = du >= 0.0 or (len2 - du * du) >= _EARTH_R * _EARTH_R
+            vel = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) * 1000.0
+            out.append(
+                {
+                    "id": norad,
+                    "cs": name[:16],
+                    "az": round(az, 1),
+                    "el": round(el, 1),
+                    "rng": round(rng),
+                    "sub": round(dsub),
+                    "alt": round(halt * 1000.0),
+                    "lit": bool(lit),
+                    "vel": round(vel),
+                }
+            )
+        out.sort(key=lambda s: s["sub"])
+        return out
+
+    def get(self, lat, lon):
+        key = "%.2f,%.2f" % (lat, lon)
+        now = time.time()
+        if self.cats is None:
+            self._kick()
+        with self.lock:
+            cell = self.cells.get(key)
+            if cell is not None and cell["ts"] + SAT_CELL_TTL >= now:
+                return cell["data"], False
+        with SAT_COMPUTE_LOCK:
+            with self.lock:
+                cell = self.cells.get(key)
+                if cell is not None and cell["ts"] + SAT_CELL_TTL >= now:
+                    return cell["data"], False
+                prev = cell is not None
+            data = self.compute(lat, lon)
+            if data is None:
+                return None, False
+            self.cells[key] = {"data": data, "ts": time.time()}
+            return data, prev
+
+
+SATTRACK = _SatTracker()
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="text/plain; charset=utf-8", extra=None):
         t0 = getattr(self, "_t0", None)
@@ -695,6 +1016,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._osapi()
         elif path == "/mar":
             self._mar()
+        elif path == "/sat":
+            self._sat()
         else:
             self._send(404, b"not found")
 
@@ -880,6 +1203,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         )
         self._send(200, body, "application/json")
 
+    def _sat(self):
+        if not SAT_ENABLED:
+            self._send(503, b"space-track not configured", "text/plain")
+            return
+        if Satrec is None:
+            self._send(503, b"sgp4 not installed", "text/plain")
+            return
+        if not _rate_allowed(self.client_address[0]):
+            self._send(429, b"rate limited")
+            return
+        q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+        try:
+            lat = float(q["lat"][0])
+            lon = float(q["lon"][0])
+            rng = float(q["range"][0])
+        except (KeyError, ValueError, IndexError):
+            self._send(400, b"lat, lon, range required")
+            return
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            self._send(400, b"bad coordinates")
+            return
+        if not (SAT_MIN_RNG <= rng <= SAT_MAX_RNG):
+            self._send(400, b"range must be 10000-1000000")
+            return
+        data, stale = SATTRACK.get(lat, lon)
+        if data is None:
+            self._send(503, b"catalog not ready", "text/plain")
+            return
+        sats = [s for s in data if s["sub"] <= rng][:SAT_MAX_SATS]
+        body = json.dumps({"time": time.time(), "sats": sats}).encode("utf-8")
+        extra = {"X-RWR-Stale": "1"} if stale else None
+        self._send(200, body, "application/json", extra)
+
     def _presence(self):
         if not _presence_rate_allowed(self.client_address[0]):
             self._send(429, b"rate limited")
@@ -1052,6 +1408,16 @@ def main():
         print("AISStream (MAR) connected proxy: enabled")
     else:
         print("AISStream (MAR) proxy: disabled (set AISSTREAM_KEY)", flush=True)
+    if SAT_ENABLED:
+        SATTRACK.start()
+        print("space-track (SAT) proxy: enabled")
+    elif Satrec is None:
+        print("space-track (SAT) proxy: disabled (set SPACETRACK_USER/PASS and install sgp4)", flush=True)
+    else:
+        print(
+            "space-track (SAT) proxy: disabled (set SPACETRACK_USER and SPACETRACK_PASS)",
+            flush=True,
+        )
     with socketserver.ThreadingTCPServer((host, port), Handler) as srv:
         srv.allow_reuse_address = True
         print(f"RWR serving on http://{host}:{port}  (index.html)")
